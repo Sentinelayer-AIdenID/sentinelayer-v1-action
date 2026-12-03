@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from omargate.analyze.deterministic.eng_quality_scanner import EngQualityScanner
 
 
@@ -517,6 +521,53 @@ def test_n_plus_one_loop_bodies_come_from_the_parser_not_indentation() -> None:
     for source, expected in _LOOP_BODY_CASES:
         compile(source, "<fixture>", "exec")  # valid Python; compiled, never run
         assert _n_plus_one_lines(source) == expected, source
+
+
+# (source, EQ-007 lines): a database handle on the await line, a query method on a receiver, or a
+# query-named helper with SQL text on the line is a per-item DB call; a plain function that only
+# shares a query-like name, with no SQL on the line, is not.
+_DB_CALL_SHAPE_CASES = [
+    # Plain functions that only share a query-like name.
+    ("async def f(jobs):\n    for job in jobs:\n        await execute(job)\n", []),
+    ("async def f(urls):\n    for url in urls:\n        await fetch(url)\n", []),
+    # A query-named method on a receiver counts even when it is an HTTP client (accepted false positive).
+    ("async def f(urls, client):\n    for url in urls:\n        await client.fetch(url)\n", [2]),
+    # Query-named helpers that carry SQL text on the line still count.
+    ("async def f(ids):\n    for item in ids:\n        await execute(\"UPDATE jobs SET done = 1 WHERE id = $1\", item)\n", [2]),
+    ("async def f(ids):\n    for item in ids:\n        await fetch_rows('SELECT * FROM t WHERE id = %s', item)\n", [2]),
+    # Query methods on any receiver still count.
+    ("async def f(ids, repo):\n    for item in ids:\n        await repo.fetch_all(item)\n", [2]),
+    ("async def f(rows, pool):\n    for row in rows:\n        await pool.executemany(SQL, row)\n", [2]),
+    ("async def f(ids, self):\n    for item in ids:\n        await self.store.scalars(item)\n", [2]),
+    # A database handle named on the line still counts, as a receiver or as an argument.
+    ("async def f(ids, conn):\n    for item in ids:\n        await conn.fetchrow(item)\n", [2]),
+    ("async def f(ids, session):\n    for item in ids:\n        await get_user(session, item)\n", [2]),
+]
+
+
+def test_n_plus_one_needs_a_db_handle_or_a_query_method() -> None:
+    for source, expected in _DB_CALL_SHAPE_CASES:
+        compile(source, "<fixture>", "exec")  # valid Python; compiled, never run
+        assert _n_plus_one_lines(source) == expected, source
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "execute(" * 25_000,
+        "execute('x' " * 20_000,
+        "fetch_rows(" * 20_000 + "'SELECT",
+        "word " * 40_000,
+        "." + " " * 200_000,
+    ],
+    ids=["execute-calls", "execute-quoted", "helper-calls-then-sql", "plain-words", "dot-then-spaces"],
+)
+def test_n_plus_one_line_check_stays_fast_on_very_long_lines(body: str) -> None:
+    # Generated or crafted single lines of about 200,000 characters must not stall the scan.
+    source = "async def f(ids):\n    for item in ids:\n        await " + body + "\n"
+    started = time.perf_counter()
+    _n_plus_one_lines(source)
+    assert time.perf_counter() - started < 1.0
 
 
 def test_n_plus_one_on_unparsable_source_keeps_the_legacy_matcher() -> None:
