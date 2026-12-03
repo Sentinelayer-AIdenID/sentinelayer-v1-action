@@ -519,12 +519,18 @@ def test_n_plus_one_loop_bodies_come_from_the_parser_not_indentation() -> None:
         assert _n_plus_one_lines(source) == expected, source
 
 
-# (source, EQ-007 lines): a database handle on the await line, or a query method on a receiver, is a
-# per-item DB call; a plain function that only shares a query-like name is not.
+# (source, EQ-007 lines): a database handle on the await line, a query method on a receiver, or a
+# query-named helper with SQL text on the line is a per-item DB call; a plain function that only
+# shares a query-like name, with no SQL on the line, is not.
 _DB_CALL_SHAPE_CASES = [
-    # A worker function named like a query method, called per item with a session factory.
-    ("async def run(refs, maker):\n    for ref in refs:\n        await execute(maker, ref)\n", []),
+    # Plain functions that only share a query-like name.
+    ("async def f(jobs):\n    for job in jobs:\n        await execute(job)\n", []),
     ("async def f(urls):\n    for url in urls:\n        await fetch(url)\n", []),
+    # A query-named method on a receiver counts even when it is an HTTP client (accepted false positive).
+    ("async def f(urls, client):\n    for url in urls:\n        await client.fetch(url)\n", [2]),
+    # Query-named helpers that carry SQL text on the line still count.
+    ("async def f(ids):\n    for item in ids:\n        await execute(\"UPDATE jobs SET done = 1 WHERE id = $1\", item)\n", [2]),
+    ("async def f(ids):\n    for item in ids:\n        await fetch_rows('SELECT * FROM t WHERE id = %s', item)\n", [2]),
     # Query methods on any receiver still count.
     ("async def f(ids, repo):\n    for item in ids:\n        await repo.fetch_all(item)\n", [2]),
     ("async def f(rows, pool):\n    for row in rows:\n        await pool.executemany(SQL, row)\n", [2]),
