@@ -31,8 +31,14 @@ _JS_COMMENTS_AND_STRINGS_RE = re.compile(
 
 
 _PY_FOR_LINE_RE = re.compile(r"^\s*for\s+.+:\s*$", re.IGNORECASE | re.MULTILINE)
+# A per-item DB await names a database handle on its line (db, session, cursor, conn, connection), or
+# calls a query method on some receiver (.execute(, .executemany(, .fetch...(, .scalar(s)(, .query().
+# A plain function that only shares such a name (`await execute(job)`, `await fetch(url)`) is not a
+# database call by itself.
 _PY_DB_AWAIT_LINE_RE = re.compile(
-    r"^\s+await\s+.*\b(db|session|cursor|query|execute|fetch)\b", re.IGNORECASE
+    r"^\s+await\s+(?:.*\b(?:db|session|cursor|conn|connection)\b"
+    r"|.*\.\s*(?:execute|executemany|fetch\w*|scalars?|query)\s*\()",
+    re.IGNORECASE,
 )
 _PY_LOOP_BODY_WINDOW = 800
 

@@ -519,6 +519,28 @@ def test_n_plus_one_loop_bodies_come_from_the_parser_not_indentation() -> None:
         assert _n_plus_one_lines(source) == expected, source
 
 
+# (source, EQ-007 lines): a database handle on the await line, or a query method on a receiver, is a
+# per-item DB call; a plain function that only shares a query-like name is not.
+_DB_CALL_SHAPE_CASES = [
+    # A worker function named like a query method, called per item with a session factory.
+    ("async def run(refs, maker):\n    for ref in refs:\n        await execute(maker, ref)\n", []),
+    ("async def f(urls):\n    for url in urls:\n        await fetch(url)\n", []),
+    # Query methods on any receiver still count.
+    ("async def f(ids, repo):\n    for item in ids:\n        await repo.fetch_all(item)\n", [2]),
+    ("async def f(rows, pool):\n    for row in rows:\n        await pool.executemany(SQL, row)\n", [2]),
+    ("async def f(ids, self):\n    for item in ids:\n        await self.store.scalars(item)\n", [2]),
+    # A database handle named on the line still counts, as a receiver or as an argument.
+    ("async def f(ids, conn):\n    for item in ids:\n        await conn.fetchrow(item)\n", [2]),
+    ("async def f(ids, session):\n    for item in ids:\n        await get_user(session, item)\n", [2]),
+]
+
+
+def test_n_plus_one_needs_a_db_handle_or_a_query_method() -> None:
+    for source, expected in _DB_CALL_SHAPE_CASES:
+        compile(source, "<fixture>", "exec")  # valid Python; compiled, never run
+        assert _n_plus_one_lines(source) == expected, source
+
+
 def test_n_plus_one_on_unparsable_source_keeps_the_legacy_matcher() -> None:
     # A syntax error must neither crash the scan nor hide what the old rule reported.
     source = "async def f(ids, db):\n    for item in ids:\n        str(item)\n    await db.commit()\n    )\n"
