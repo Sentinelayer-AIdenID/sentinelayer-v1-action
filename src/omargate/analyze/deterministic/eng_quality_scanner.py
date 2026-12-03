@@ -33,15 +33,30 @@ _JS_COMMENTS_AND_STRINGS_RE = re.compile(
 _PY_FOR_LINE_RE = re.compile(r"^\s*for\s+.+:\s*$", re.IGNORECASE | re.MULTILINE)
 # A per-item DB await names a database handle on its line (db, session, cursor, conn, connection),
 # calls a query method on some receiver (.execute(, .executemany(, .fetch...(, .scalar(s)(, .query(),
-# or calls a query-named helper with SQL text on the same line (`await execute("UPDATE ...", id)`).
+# or calls a query-named helper with SQL text after the call (`await execute("UPDATE ...", id)`).
 # A plain function that only shares such a name, with no SQL on the line (`await execute(job)`,
 # `await fetch(url)`), is not a database call by itself.
-_PY_DB_AWAIT_LINE_RE = re.compile(
-    r"^\s+await\s+(?:.*\b(?:db|session|cursor|conn|connection)\b"
-    r"|.*\.\s*(?:execute|executemany|fetch\w*|scalars?|query)\s*\("
-    r"|.*\b(?:execute\w*|fetch\w*|query)\s*\(.*['\"]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|UPSERT|MERGE)\b)",
-    re.IGNORECASE,
-)
+# Each check is a single linear search, and only the start of the line is read: scan time stays
+# linear in the file however long a generated or crafted line is.
+_PY_DB_LINE_CHARS = 1000
+_PY_AWAIT_HEAD_RE = re.compile(r"^\s+await\s")
+_PY_DB_HANDLE_RE = re.compile(r"\b(?:db|session|cursor|conn|connection)\b", re.IGNORECASE)
+_PY_QUERY_METHOD_RE = re.compile(r"\.\s*(?:execute|executemany|fetch\w*|scalars?|query)\s*\(", re.IGNORECASE)
+_PY_QUERY_HELPER_RE = re.compile(r"\b(?:execute\w*|fetch\w*|query)\s*\(", re.IGNORECASE)
+_PY_SQL_TEXT_RE = re.compile(r"['\"]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|UPSERT|MERGE)\b", re.IGNORECASE)
+
+
+def _is_db_await_line(line: str) -> bool:
+    line = line[:_PY_DB_LINE_CHARS]
+    head = _PY_AWAIT_HEAD_RE.match(line)
+    if head is None:
+        return False
+    rest = line[head.end():]
+    if _PY_DB_HANDLE_RE.search(rest) or _PY_QUERY_METHOD_RE.search(rest):
+        return True
+    # SQL text after any helper call is SQL text after the first one.
+    call = _PY_QUERY_HELPER_RE.search(rest)
+    return call is not None and _PY_SQL_TEXT_RE.search(rest, call.end()) is not None
 _PY_LOOP_BODY_WINDOW = 800
 
 
@@ -94,7 +109,7 @@ def _python_loops_awaiting_db(content: str) -> list[int]:
                 line_no = node.lineno
                 if line_starts[line_no - 1] - for_line_end > _PY_LOOP_BODY_WINDOW + 1:
                     continue
-                if _PY_DB_AWAIT_LINE_RE.match(lines[line_no - 1]) and (hit_line is None or line_no < hit_line):
+                if _is_db_await_line(lines[line_no - 1]) and (hit_line is None or line_no < hit_line):
                     hit_line = line_no
         if hit_line is not None:
             offsets.append(m.start())

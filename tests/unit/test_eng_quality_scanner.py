@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from omargate.analyze.deterministic.eng_quality_scanner import EngQualityScanner
 
 
@@ -545,6 +549,25 @@ def test_n_plus_one_needs_a_db_handle_or_a_query_method() -> None:
     for source, expected in _DB_CALL_SHAPE_CASES:
         compile(source, "<fixture>", "exec")  # valid Python; compiled, never run
         assert _n_plus_one_lines(source) == expected, source
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "execute(" * 25_000,
+        "execute('x' " * 20_000,
+        "fetch_rows(" * 20_000 + "'SELECT",
+        "word " * 40_000,
+        "." + " " * 200_000,
+    ],
+    ids=["execute-calls", "execute-quoted", "helper-calls-then-sql", "plain-words", "dot-then-spaces"],
+)
+def test_n_plus_one_line_check_stays_fast_on_very_long_lines(body: str) -> None:
+    # Generated or crafted single lines of about 200,000 characters must not stall the scan.
+    source = "async def f(ids):\n    for item in ids:\n        await " + body + "\n"
+    started = time.perf_counter()
+    _n_plus_one_lines(source)
+    assert time.perf_counter() - started < 1.0
 
 
 def test_n_plus_one_on_unparsable_source_keeps_the_legacy_matcher() -> None:
